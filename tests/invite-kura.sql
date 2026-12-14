@@ -1,12 +1,12 @@
--- tests/invite-kura.sql — 招待の無料 v8（docs/shotai-v8.md・supabase/002_invite_v8.sql）を テスト倉庫（khaw）で 1つの取引の中で試す。
+-- tests/invite-kura.sql — 招待の無料 v8＋v10（docs/shotai-v8.md・docs/shotai-v10.md・supabase/002・003）を テスト倉庫（khaw）で 1つの取引の中で試す。
 -- 最後に わざと raise exception で 結果を返す＝取引ごと巻き戻る（倉庫に何も残らない＝人・セッション・関数・表の直しも全部戻る）。
--- 走らせ方: node scripts/kura-shiken.mjs tests/invite-kura.sql 30
+-- 走らせ方: node scripts/kura-shiken.mjs tests/invite-kura.sql 36
 do $$
 declare
   v_admin uuid; v_admin_mail text;
   u1 uuid; m1 text; u2 uuid; m2 text; u3 uuid; m3 text; u4 uuid; m4 text; u5 uuid; m5 text; u6 uuid; m6 text;
   s1 uuid; s2 uuid; s3 uuid; s4 uuid; s5 uuid; s6 uuid; sx uuid;
-  t jsonb; tok text; tok2 text; tok3 text; r jsonb; ok int := 0; ng int := 0; log text := '';
+  t jsonb; tok text; tok2 text; tok3 text; tok4 text; v_inv4 uuid; r jsonb; ok int := 0; ng int := 0; log text := '';
   b boolean; n int; e text;
 begin
   select a.account_id, u.email into v_admin, v_admin_mail from exally.app_admins a join auth.users u on u.id = a.account_id limit 1;
@@ -24,6 +24,7 @@ begin
       'amr',jsonb_build_array(jsonb_build_object('method',meth,'timestamp',extract(epoch from now())::bigint - ago)))::text, true); end $f$ $q$;
   execute $q$create function pg_temp.sess(u uuid) returns uuid language plpgsql as $f$
     declare v uuid := gen_random_uuid(); begin insert into auth.sessions (id, user_id, created_at, updated_at) values (v, u, now(), now()); return v; end $f$ $q$;
+  execute $q$create function pg_temp.nu(tk text) returns int language sql as $f$ select count(*)::int from exally.app_invite_uses x join exally.app_invites i on i.id = x.invite_id where i.token_hash = encode(sha256(convert_to(tk,'UTF8')),'hex') $f$ $q$;
   execute $q$create function pg_temp.q(j jsonb) returns text language sql as $f$ select translate(coalesce(j::text,'null'),'"','~') $f$ $q$;
 
   -- 試しの人を揃える（取引の中だけ）：パスワード pw-N・15秒より前に動いた・セッションは1本ずつ・変更待ち／mfa／他の入口なし
@@ -74,7 +75,7 @@ begin
   perform pg_temp.jw(u1, 'zz-' || m1, 'otp', 0, s1);  b := b and (public.app_invite_claim(tok, 'pw-' || left(u1::text,4)))->>'reason' = 'need_otp';
   perform set_config('request.jwt.claims', '{"role":"authenticated"}', true);
   b := b and (public.app_invite_claim(tok, 'x'))->>'reason' = 'need_otp';
-  if b and exists (select 1 from exally.app_invites where token_hash = encode(sha256(convert_to(tok,'UTF8')),'hex') and used_at is null) then ok := ok + 1; log := log || ' ✓④'; else ng := ng + 1; log := log || ' ✗④'; end if;
+  if b and pg_temp.nu(tok) = 0 then ok := ok + 1; log := log || ' ✓④'; else ng := ng + 1; log := log || ' ✗④'; end if;
 
   -- ⑤ 消えたセッション（auth.sessions に無い・別の人の・期限切れ）の JWT は need_otp（止め2）
   b := true;
@@ -117,13 +118,13 @@ begin
   insert into auth.one_time_tokens (id, user_id, token_type, token_hash, relates_to, created_at, updated_at) values (gen_random_uuid(), u1, 'email_change_token_new', 'h', m1, now(), now());
   b := b and (public.app_invite_claim(tok, 'pw-' || left(u1::text,4)))->>'reason' = 'need_clean';
   delete from auth.one_time_tokens where user_id = u1;
-  if b and exists (select 1 from exally.app_invites where token_hash = encode(sha256(convert_to(tok,'UTF8')),'hex') and used_at is null) then ok := ok + 1; log := log || ' ✓⑩'; else ng := ng + 1; log := log || ' ✗⑩' || pg_temp.q(r); end if;
+  if b and pg_temp.nu(tok) = 0 then ok := ok + 1; log := log || ' ✓⑩'; else ng := ng + 1; log := log || ' ✗⑩' || pg_temp.q(r); end if;
 
-  -- ⑪ 全部通れば free（行の無い所から）・招待に used_by／used_email／claim_session・tries の行は消える
+  -- ⑪ 全部通れば free（行の無い所から）・uses に (uid, email, claim_session)・tries の行は消える
   r := public.app_invite_claim(tok, 'pw-' || left(u1::text,4));
   if r->>'ok' = 'true' and r->>'plan' = 'free'
      and exists (select 1 from public.exally_entitlements where account_id = u1 and app = 'kanri_shiken' and plan = 'free' and expires_at is null)
-     and exists (select 1 from exally.app_invites where used_by = u1 and used_email = lower(m1) and used_at is not null and claim_session = s1)
+     and exists (select 1 from exally.app_invite_uses where uid = u1 and app = 'kanri_shiken' and email = lower(m1) and claim_session = s1) and pg_temp.nu(tok) = 1
      and not exists (select 1 from exally.app_invite_tries where uid = u1)
   then ok := ok + 1; log := log || ' ✓⑪'; else ng := ng + 1; log := log || ' ✗⑪' || pg_temp.q(r); end if;
 
@@ -143,10 +144,10 @@ begin
   perform set_config('request.jwt.claims', '{"role":"anon"}', true); b := b and public.app_is_free('kanri_shiken') is false;
   if b then ok := ok + 1; log := log || ' ✓⑬'; else ng := ng + 1; log := log || ' ✗⑬'; end if;
 
-  -- ⑭ 2人目が同じ字＝used
+  -- ⑭ v10：使った字でも used で止まらない（2人目はパスワードの確かめまで進む・パスワード違いは need_password・権利なし）
   perform pg_temp.jw(u2, m2, 'otp', 0, s2);
-  r := public.app_invite_claim(tok, 'pw-' || left(u2::text,4));
-  if r->>'reason' = 'used' and not exists (select 1 from public.exally_entitlements where account_id = u2 and app = 'kanri_shiken') then ok := ok + 1; log := log || ' ✓⑭'; else ng := ng + 1; log := log || ' ✗⑭' || pg_temp.q(r); end if;
+  r := public.app_invite_claim(tok, 'chigau');
+  if r->>'reason' = 'need_password' and not exists (select 1 from public.exally_entitlements where account_id = u2 and app = 'kanri_shiken') then ok := ok + 1; log := log || ' ✓⑭'; else ng := ng + 1; log := log || ' ✗⑭' || pg_temp.q(r); end if;
 
   -- ⑮ 止めた人は stopped・有料の人は already paid（どちらも招待は減らない・tries も書かない・権利そのまま）
   insert into public.exally_entitlements (account_id, app, plan) values (u2, 'kanri_shiken', 'disabled');
@@ -159,7 +160,7 @@ begin
   b := b and r->>'already' = 'paid';
   if b and exists (select 1 from public.exally_entitlements where account_id = u2 and app = 'kanri_shiken' and plan = 'disabled')
      and exists (select 1 from public.exally_entitlements where account_id = u3 and app = 'kanri_shiken' and plan = 'paid')
-     and exists (select 1 from exally.app_invites where token_hash = encode(sha256(convert_to(tok2,'UTF8')),'hex') and used_at is null)
+     and pg_temp.nu(tok2) = 0
      and not exists (select 1 from exally.app_invite_tries where uid in (u2, u3))
   then ok := ok + 1; log := log || ' ✓⑮'; else ng := ng + 1; log := log || ' ✗⑮' || pg_temp.q(r); end if;
 
@@ -170,7 +171,7 @@ begin
   r := public.app_invite_claim(tok2, 'chigau');
   perform pg_temp.jw(u4, m4, 'password', 0, s4);
   if r->>'already' = 'free' and not exists (select 1 from exally.app_invite_tries where uid = u4) and public.app_is_free('kanri_shiken')
-     and exists (select 1 from exally.app_invites where token_hash = encode(sha256(convert_to(tok2,'UTF8')),'hex') and used_at is null)
+     and pg_temp.nu(tok2) = 0
   then ok := ok + 1; log := log || ' ✓⑯'; else ng := ng + 1; log := log || ' ✗⑯' || pg_temp.q(r); end if;
 
   -- ⑰ 先取り：招待の前に作った足場が在る（権利なし）＝need_clean・tries に need_clean_ashiba
@@ -193,7 +194,7 @@ begin
   r := public.app_invite_claim(tok2, 'pw-' || left(u5::text,4));
   perform pg_temp.jw(u5, m5, 'password', 0, s5);
   if b and r->>'plan' = 'free' and not exists (select 1 from exally.app_invite_tries where uid = u5) and public.app_is_free('kanri_shiken')
-     and exists (select 1 from exally.app_invites where used_by = u5 and app = 'kanri_shiken')
+     and exists (select 1 from exally.app_invite_uses where uid = u5 and app = 'kanri_shiken')
   then ok := ok + 1; log := log || ' ✓⑱'; else ng := ng + 1; log := log || ' ✗⑱' || pg_temp.q(r); end if;
 
   -- ⑲ ★v8 止め2★ 足場の関数が落ちる app＝not_ready・tries に not_ready_ashiba・直に free にしても false
@@ -232,14 +233,15 @@ begin
   if r->>'plan' = 'free' and exists (select 1 from public.exally_entitlements where account_id = u3 and app = 'kanri_shiken' and plan = 'free' and expires_at is null)
   then ok := ok + 1; log := log || ' ✓㉑'; else ng := ng + 1; log := log || ' ✗㉑' || pg_temp.q(r); end if;
 
-  -- ㉒ 期限切れ・取り消しの字
+  -- ㉒ v10：期限は入れられない（作った時も null）・取り消しの字は revoked・取り消しは1回だけ
   perform pg_temp.jw(v_admin, v_admin_mail, 'password', 0, null);
   t := public.app_invite_create('kanri_shiken'); tok := t->>'token';
-  update exally.app_invites set expires_at = now() - interval '1 second' where id = (t->>'id')::uuid;
+  b := (t->'expires_at') = 'null'::jsonb;
+  begin update exally.app_invites set expires_at = now() + interval '1 day' where id = (t->>'id')::uuid; b := false; exception when check_violation then null; end;
   t := public.app_invite_create('kanri_shiken'); tok2 := t->>'token';
-  b := public.app_invite_revoke((t->>'id')::uuid) and not public.app_invite_revoke((t->>'id')::uuid);
+  b := b and public.app_invite_revoke((t->>'id')::uuid) and not public.app_invite_revoke((t->>'id')::uuid);
   perform pg_temp.jw(u2, m2, 'otp', 0, s2);
-  if b and (public.app_invite_claim(tok, 'x'))->>'reason' = 'expired' and (public.app_invite_claim(tok2, 'x'))->>'reason' = 'revoked' then ok := ok + 1; log := log || ' ✓㉒'; else ng := ng + 1; log := log || ' ✗㉒'; end if;
+  if b and (public.app_invite_claim(tok2, 'x'))->>'reason' = 'revoked' then ok := ok + 1; log := log || ' ✓㉒'; else ng := ng + 1; log := log || ' ✗㉒'; end if;
 
   -- ㉓ ★v8 止め3★ 古い claim(text)・app_uid_trusted・app_trusted_since は無い
   if to_regprocedure('public.app_invite_claim(text)') is null and to_regprocedure('public.app_uid_trusted(text)') is null
@@ -314,6 +316,87 @@ begin
   perform pg_temp.jw(v_admin, v_admin_mail, 'password', 0, null);
   select count(*) into n from public.app_invite_tries_list() l where l.app = 'kanri_shiken3' and l.uid = u6 and l.reason = 'not_ready_ashiba';
   if n = 1 and exists (select 1 from public.app_invite_list() l where l.app = 'kanri_shiken' and l.used_email = lower(m1)) then ok := ok + 1; log := log || ' ✓㉚'; else ng := ng + 1; log := log || ' ✗㉚ n=' || n; end if;
+
+  -- 試しの app 4（足場の関数は kanri_shiken_ashiba・u1 u2 u6 は足場0）・u6 の google を外す
+  delete from auth.identities where user_id = u6 and provider <> 'email';
+  b := public.app_invite_app_set('kanri_shiken4', 'public.kanri_shiken_ashiba(uuid)'::regprocedure, 'test: v10');
+
+  -- ㊱ create の返しの token と倉庫の url_token が同じ・links に出る・期限 null
+  t := public.app_invite_create('kanri_shiken4'); tok4 := t->>'token'; v_inv4 := (t->>'id')::uuid;
+  if b and exists (select 1 from exally.app_invites where id = v_inv4 and url_token = tok4 and expires_at is null)
+     and exists (select 1 from public.app_invite_links() l where l.id = v_inv4 and l.url_token = tok4)
+  then ok := ok + 1; log := log || ' ✓㊱'; else ng := ng + 1; log := log || ' ✗㊱'; end if;
+
+  -- ㉛ 2人が同じURLで無料・uses 2行・パスワードで入り直しても無料
+  perform pg_temp.jw(u1, m1, 'otp', 0, s1); r := public.app_invite_claim(tok4, 'pw-' || left(u1::text,4));
+  b := r->>'plan' = 'free';
+  perform pg_temp.jw(u2, m2, 'otp', 0, s2); r := public.app_invite_claim(tok4, 'pw-' || left(u2::text,4));
+  b := b and r->>'plan' = 'free';
+  perform pg_temp.jw(u1, m1, 'password', 0, s1); b := b and public.app_is_free('kanri_shiken4');
+  perform pg_temp.jw(u2, m2, 'password', 0, s2); b := b and public.app_is_free('kanri_shiken4');
+  if b and pg_temp.nu(tok4) = 2 then ok := ok + 1; log := log || ' ✓㉛'; else ng := ng + 1; log := log || ' ✗㉛' || pg_temp.q(r); end if;
+
+  -- ㉝ 同じ人がもう一度＝already free・uses は2行のまま
+  perform pg_temp.jw(u1, m1, 'otp', 0, s1); r := public.app_invite_claim(tok4, 'pw-' || left(u1::text,4));
+  if r->>'already' = 'free' and pg_temp.nu(tok4) = 2 then ok := ok + 1; log := log || ' ✓㉝'; else ng := ng + 1; log := log || ' ✗㉝' || pg_temp.q(r); end if;
+
+  -- ㉜ 取り消し＝url_token が消え links に出ない・3人目は revoked で権利なし・前の2人は無料のまま・一覧に2人
+  perform pg_temp.jw(v_admin, v_admin_mail, 'password', 0, null);
+  b := public.app_invite_revoke(v_inv4);
+  b := b and exists (select 1 from exally.app_invites where id = v_inv4 and url_token is null and revoked_at is not null)
+         and not exists (select 1 from public.app_invite_links() l where l.id = v_inv4);
+  select count(*) into n from public.app_invite_uses_list() l where l.invite_id = v_inv4 and l.email in (lower(m1), lower(m2));
+  b := b and n = 2;
+  perform pg_temp.jw(u6, m6, 'otp', 0, s6); r := public.app_invite_claim(tok4, 'pw-' || left(u6::text,4));
+  b := b and r->>'reason' = 'revoked' and not exists (select 1 from public.exally_entitlements where account_id = u6 and app = 'kanri_shiken4');
+  perform pg_temp.jw(u1, m1, 'password', 0, s1); b := b and public.app_is_free('kanri_shiken4');
+  perform pg_temp.jw(u2, m2, 'password', 0, s2); b := b and public.app_is_free('kanri_shiken4');
+  -- 使った時のアドレスと違う jwt は false（002 と同じ）
+  perform pg_temp.jw(u2, 'other-' || m2, 'otp', 0, s2); b := b and not public.app_is_free('kanri_shiken4');
+  if b then ok := ok + 1; log := log || ' ✓㉜'; else ng := ng + 1; log := log || ' ✗㉜' || pg_temp.q(r); end if;
+
+  -- ㉟ 新しい関数・作り直した関数を anon は呼べない・authenticated は呼べる・管理者でない人は links／uses_list で弾かれる・uses は直に書けない
+  b := true;
+  foreach e in array array['public.app_invite_links()','public.app_invite_uses_list()','public.app_invite_revoke(uuid)','public.app_invite_list()','public.app_admin_list()'] loop
+    b := b and not has_function_privilege('anon', e, 'execute') and has_function_privilege('authenticated', e, 'execute');
+  end loop;
+  perform pg_temp.jw(u2, m2, 'otp', 0, s2);
+  begin perform * from public.app_invite_links(); b := false; exception when insufficient_privilege then null; end;
+  begin perform * from public.app_invite_uses_list(); b := false; exception when insufficient_privilege then null; end;
+  execute 'set local role authenticated';
+  select count(*) into n from exally.app_invite_uses; b := b and n = 0;
+  begin insert into exally.app_invite_uses (invite_id, app, uid, email) values (v_inv4, 'kanri_shiken4', u2, 'x'); b := false; exception when insufficient_privilege then null; end;
+  execute 'reset role';
+  -- 招待の行は uses が在ると消せない（restrict）
+  begin delete from exally.app_invites where id = v_inv4; b := false; exception when foreign_key_violation then null; end;
+  if b then ok := ok + 1; log := log || ' ✓㉟'; else ng := ng + 1; log := log || ' ✗㉟'; end if;
+
+  -- ㊲ 003 の頭の止め（supabase/003 と同じ字・tests/shotai-v10.test.mjs が突き合わせる）：使い済みの行が在れば raise
+  b := true;
+  begin
+    execute $e$
+do $h$
+begin
+  if exists (select 1 from exally.app_invites where used_at is not null or expires_at <= now()) then
+    raise exception '003: 使い済みか期限切れの招待が在る＝当てない（取り消すか消してから）';
+  end if;
+end $h$
+$e$;
+  exception when others then b := false; end;
+  update exally.app_invites set used_at = now() where id = v_inv4;
+  begin
+    execute $e$
+do $h$
+begin
+  if exists (select 1 from exally.app_invites where used_at is not null or expires_at <= now()) then
+    raise exception '003: 使い済みか期限切れの招待が在る＝当てない（取り消すか消してから）';
+  end if;
+end $h$
+$e$;
+    b := false;
+  exception when others then b := b and sqlerrm like '003:%'; end;
+  update exally.app_invites set used_at = null where id = v_inv4;
+  if b then ok := ok + 1; log := log || ' ✓㊲'; else ng := ng + 1; log := log || ' ✗㊲'; end if;
 
   raise exception 'KEKKA ok=% ng=% :%', ok, ng, log;
 end $$;
