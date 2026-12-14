@@ -35,7 +35,7 @@
 
   var rows = [], invites = [], tries = [], cur = '', me = '';
   // 招待の確かめ待ち（claim が止めた訳）＝この (app, uid) は直に無料にしても claim を通すまで無料にならない
-  var TRY_WHY = { need_clean_ashiba: '招待より前の物が在る', not_ready_ashiba: 'アプリの数えが動かない', need_clean_mfa: '二段階の確かめが付いている', need_clean_identity: 'メール以外の入口が付いている', need_clean_change: 'アドレス・電話の変更が確かめ待ち' };
+  var TRY_WHY = { need_clean_ashiba: '招待を使う前から、この人の{app}の記録（入れたデータ・ファイル）が在ります', not_ready_ashiba: '{app}の記録を数える仕組みが動きませんでした', need_clean_mfa: '二段階の確かめが付いている', need_clean_identity: 'メール以外の入口が付いている', need_clean_change: 'アドレス・電話の変更が確かめ待ち' };
   function tryOf(id, app) { return tries.filter(function (t) { return t.uid === id && t.app === app; })[0]; }
   // お試し・停止へ下げるのは2回押し（5秒）＝持ち主の行を1回で止めるとその端末が業務を始められなくなる（ダイコメ 11-20 の注）
   var DOWN = { trial: 1, disabled: 1 }, ARM_MS = 5000, arm = null;
@@ -101,13 +101,25 @@
 
   function drawApps() {
     var list = [''].concat(appsInUse());
+    var keep = $('apps').scrollLeft;
     $('apps').innerHTML = list.map(function (k) {
       return '<button type="button" data-app="' + esc(k) + '" aria-pressed="' + (k === cur) + '">' + esc(k ? (prodByKey(k) ? prodByKey(k).name : k) : '全部') + '</button>';
     }).join('');
     Array.prototype.forEach.call($('apps').querySelectorAll('button'), function (b) {
       b.onclick = function () { cur = b.getAttribute('data-app'); drawApps(); draw(); };
     });
+    $('apps').scrollLeft = keep;
+    showCurTab();
   }
+  // 選んだ製品の札を横に動く列の見える所へ寄せる（作り直しで位置が0に戻る・回転や幅の変化でも外へ出さない）
+  function showCurTab() {
+    var c = $('apps'), b = c.querySelector('button[aria-pressed="true"]');
+    if (!b) return;
+    var cr = c.getBoundingClientRect(), br = b.getBoundingClientRect(), pad = 8;
+    if (br.left < cr.left) c.scrollLeft -= (cr.left - br.left) + pad;
+    else if (br.right > cr.right) c.scrollLeft += (br.right - cr.right) + pad;
+  }
+  window.addEventListener('resize', showCurTab);
 
   function draw() {
     var mine = rows.filter(function (r) { return inCur(r.app); });
@@ -132,7 +144,7 @@
     var tr = cur ? tries.filter(function (t) { return inCur(t.app); }) : [];
     $('tries').innerHTML = tr.length ? '<h3>招待の確かめ待ち</h3>' + tr.map(function (t) {
       var ok = /ashiba/.test(t.reason) && !t.ashiba_ok_at ? '<button class="btn-sub" type="button" data-ashiba-ok="' + esc(t.uid) + '" data-app="' + esc(t.app) + '">本人の物と確かめた</button>' : '';
-      return '<div class="inv" data-try="' + esc(t.uid) + '"><span>' + esc(t.email || '') + '・' + esc(TRY_WHY[t.reason] || t.reason) + (t.ashiba_ok_at ? '・確かめ済み（本人がもう一度受けると無料）' : '') + '</span>' + ok + '</div>';
+      return '<div class="inv" data-try="' + esc(t.uid) + '"><span>' + esc(t.email || '') + '・' + esc((TRY_WHY[t.reason] || t.reason).replace('{app}', label(t.app))) + (t.ashiba_ok_at ? '・確かめ済み（本人がもう一度受けると無料）' : '') + '</span>' + ok + '</div>';
     }).join('') : '';
     Array.prototype.forEach.call($('tries').querySelectorAll('[data-ashiba-ok]'), function (b) {
       b.onclick = async function () {

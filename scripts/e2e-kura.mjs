@@ -164,8 +164,8 @@ try {
     const trTxt = await page.textContent('#tries');
     // 見切れ：招待の箱の中の物が箱の右をはみ出さない（280・390・440）
     const over = [];
-    for (const w of [280, 390, 440]) {
-      await page.setViewportSize({ width: w, height: 844 });
+    for (const w of [280, 375, 390, 440, 844]) {
+      await page.setViewportSize({ width: w, height: w > 600 ? 390 : 844 }); // 844＝横向き
       await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
       const o = await page.evaluate(() => { const box = document.getElementById('inviteBox').getBoundingClientRect(); return Array.from(document.querySelectorAll('#inviteBox *')).filter(e => e.offsetParent && e.getBoundingClientRect().right > box.right + 0.5).map(e => (e.id || e.tagName) + ':' + e.textContent.trim().slice(0, 10) + '@' + Math.round(e.getBoundingClientRect().right) + '>' + Math.round(box.right) + '/vw' + innerWidth); });
       if (o.length) over.push(w + '=' + o.slice(0, 3).join('|'));
@@ -177,10 +177,13 @@ try {
             if (r.getClientRects().length > 1 || r.getBoundingClientRect().right > d.getBoundingClientRect().right + 0.5 || d.scrollWidth > d.clientWidth + 0.5 || d.getBoundingClientRect().right > document.documentElement.clientWidth - 16 + 0.5) out.push(d.textContent.trim()); }); }
         bs.forEach((e, k) => { e.textContent = keep[k]; }); return out; });
       if (cw.length) over.push(w + '=数の箱:' + cw.join('|'));
+      // 選んだ製品の札が横の列の中で見えている（12-14 280 で麻雀の札が列の外に流れた）
+      const tv = await page.evaluate(() => { const c = document.getElementById('apps'), b = c.querySelector('button[aria-pressed="true"]'); if (!b) return 'none'; const cr = c.getBoundingClientRect(), br = b.getBoundingClientRect(); return br.left >= cr.left - 0.5 && br.right <= cr.right + 0.5 && br.right <= document.documentElement.clientWidth + 0.5 ? '' : b.textContent + '@' + Math.round(br.left) + '-' + Math.round(br.right) + '/' + Math.round(cr.left) + '-' + Math.round(cr.right); });
+      if (tv) over.push(w + '=選んだ札:' + tv);
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    check('招待の箱と数の箱＝280〜440 で右にはみ出さない・数の名が割れない', over.length === 0, JSON.stringify(over));
-    check('確かめ待ち＝人と訳を出す', trTxt.includes('招待の確かめ待ち') && trTxt.includes(adm.email) && trTxt.includes('招待より前の物が在る'), trTxt.slice(0, 80));
+    check('招待の箱と数の箱＝280〜440・横向きで右にはみ出さない・数の名が割れない・選んだ札が見える', over.length === 0, JSON.stringify(over));
+    check('確かめ待ち＝人と訳を出す', trTxt.includes('招待の確かめ待ち') && trTxt.includes(adm.email) && trTxt.includes('招待を使う前から、この人の麻雀の記録（入れたデータ・ファイル）が在ります'), trTxt.slice(0, 80));
     const myRow = page.locator('#list .row', { hasText: adm.email }).first();
     check('確かめ待ちの人の行＝印と「招待の確かめが済むまで無料になりません」', (await myRow.locator('.tag').allTextContents()).includes('招待の確かめ待ち') && (await myRow.textContent()).includes('招待の確かめが済むまで無料になりません'));
     await page.click(`#tries [data-ashiba-ok="${adm.id}"]`);
