@@ -42,9 +42,11 @@ const isUuid = s => /^[0-9a-f-]{36}$/.test(s);
 async function cleanup() {
   const ids = made.filter(isUuid); if (!ids.length) return;
   const list = ids.map(i => `'${i}'`).join(',');
-  await sql(`delete from exally.app_invites where created_by in (${list}) or used_by in (${list}); delete from exally.app_entitlements where account_id in (${list}); delete from exally.app_admins where account_id in (${list});`);
+  await sql(`delete from exally.app_invites where created_by in (${list}) or used_by in (${list}); delete from exally.app_entitlements where account_id in (${list}); delete from exally.app_admins where account_id in (${list}); delete from exally.app_invite_tries where uid in (${list});`);
+  // 招待の準備の試しの行（e2e- の印だけ）と足場の関数を外す
+  await sql(`delete from exally.app_invite_apps where checked like 'e2e-%'; drop function if exists public.kanri_e2e_ashiba(uuid);`);
   for (const id of ids) { const r = await fetch(URL_ + '/auth/v1/admin/users/' + id, { method: 'DELETE', headers: AH }); console.log('人を消した', r.status); }
-  const left = await sql(`select (select count(*) from auth.users where id in (${list})) u, (select count(*) from exally.app_invites where created_by in (${list})) i, (select count(*) from exally.app_entitlements where account_id in (${list})) e, (select count(*) from exally.app_admins where account_id in (${list})) a`);
+  const left = await sql(`select (select count(*) from auth.users where id in (${list})) u, (select count(*) from exally.app_invites where created_by in (${list})) i, (select count(*) from exally.app_entitlements where account_id in (${list})) e, (select count(*) from exally.app_admins where account_id in (${list})) a, (select count(*) from exally.app_invite_tries where uid in (${list})) t, (select count(*) from exally.app_invite_apps where checked like 'e2e-%') ap`);
   console.log('残り', JSON.stringify(left[0]));
 }
 
@@ -67,6 +69,9 @@ try {
 
   for (const bn of BROWSERS) {
     console.log('── ' + bn);
+    // 毎回同じ所から：麻雀は招待の準備なし・管理者の麻雀に「招待の確かめ待ち（足場）」が1行
+    await sql(`delete from exally.app_invite_apps where checked like 'e2e-%'; insert into exally.app_invite_tries(app, uid, reason) values ('mahjong','${adm.id}','need_clean_ashiba') on conflict (app, uid) do update set reason = excluded.reason, ashiba_ok_at = null, ashiba_ok_by = null;`);
+    const [mjReady] = await sql(`select count(*)::int n from exally.app_invite_apps where app='mahjong'`);
     const b = await pw[bn].launch();
     const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, permissions: bn === 'chromium' ? ['clipboard-read', 'clipboard-write'] : [] });
     const page = await ctx.newPage();
@@ -126,7 +131,15 @@ try {
     await page.waitForFunction(() => document.querySelector('#list .row button[data-plan="trial"]')?.getAttribute('aria-pressed') === 'true');
     await page.fill('#q', '');
 
-    check('麻雀は招待を作れる', await page.isEnabled('#mkInvite'));
+    check('麻雀は招待の釦を押せる', await page.isEnabled('#mkInvite'));
+    if (mjReady.n === 0) {
+      // ★v8★ 準備（app_invite_apps）の無い app は作れない＝字を出す・倉庫に作らない
+      await page.click('#mkInvite');
+      await page.waitForFunction(() => /招待の準備/.test(document.getElementById('toast').textContent));
+      const [nr] = await sql(`select count(*)::int n from exally.app_invites where created_by='${adm.id}'`);
+      check('準備の無い麻雀＝作らず「招待の準備が済んでいません」', nr.n === 0 && !(await page.isVisible('#inviteOut')), JSON.stringify(nr));
+      await sql(`create or replace function public.kanri_e2e_ashiba(p uuid) returns int language sql stable as $f$ select 0 $f$; insert into exally.app_invite_apps(app, ashiba_fn, checked) values ('mahjong', 'public.kanri_e2e_ashiba(uuid)'::regprocedure, 'e2e-${stamp}');`);
+    }
     await page.click('#mkInvite');
     await page.waitForSelector('#inviteOut:not(.hide)');
     const iu = await page.textContent('#inviteUrl');
@@ -146,6 +159,27 @@ try {
     const rvDb = (await sql(`select count(*) filter (where revoked_at is not null)::int r, count(*)::int n from exally.app_invites where created_by='${adm.id}'`))[0];
     check('取り消し＝倉庫も revoked', rvDb.r === rvDb.n && rvDb.n >= 1, JSON.stringify(rvDb));
     await sql(`delete from exally.app_invites where created_by='${adm.id}'`);
+
+    // ★v8★ 招待の確かめ待ち：訳を出す・その人の行に印と「無料になりません」・［本人の物と確かめた］で倉庫に印
+    const trTxt = await page.textContent('#tries');
+    // 見切れ：招待の箱の中の物が箱の右をはみ出さない（280・390・440）
+    const over = [];
+    for (const w of [280, 390, 440]) {
+      await page.setViewportSize({ width: w, height: 844 });
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const o = await page.evaluate(() => { const box = document.getElementById('inviteBox').getBoundingClientRect(); return Array.from(document.querySelectorAll('#inviteBox *')).filter(e => e.offsetParent && e.getBoundingClientRect().right > box.right + 0.5).map(e => (e.id || e.tagName) + ':' + e.textContent.trim().slice(0, 10) + '@' + Math.round(e.getBoundingClientRect().right) + '>' + Math.round(box.right) + '/vw' + innerWidth); });
+      if (o.length) over.push(w + '=' + o.slice(0, 3).join('|'));
+      if (w === 280) await page.screenshot({ path: path.join(OUT, `kanri-${bn}-tries-280.png`), fullPage: true });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    check('招待の箱＝280〜440 で右にはみ出さない', over.length === 0, JSON.stringify(over));
+    check('確かめ待ち＝人と訳を出す', trTxt.includes('招待の確かめ待ち') && trTxt.includes(adm.email) && trTxt.includes('招待より前の物が在る'), trTxt.slice(0, 80));
+    const myRow = page.locator('#list .row', { hasText: adm.email }).first();
+    check('確かめ待ちの人の行＝印と「招待の確かめが済むまで無料になりません」', (await myRow.locator('.tag').allTextContents()).includes('招待の確かめ待ち') && (await myRow.textContent()).includes('招待の確かめが済むまで無料になりません'));
+    await page.click(`#tries [data-ashiba-ok="${adm.id}"]`);
+    await page.waitForFunction(() => /確かめ済み/.test(document.getElementById('tries').textContent), null, { timeout: 15000 }).catch(() => {});
+    const [okDb] = await sql(`select count(*)::int n from exally.app_invite_tries where uid='${adm.id}' and app='mahjong' and ashiba_ok_at is not null and ashiba_ok_by='${adm.id}'`);
+    check('［本人の物と確かめた］＝倉庫に ashiba_ok・釦が消える', okDb.n === 1 && !(await page.isVisible(`#tries [data-ashiba-ok="${adm.id}"]`)), JSON.stringify(okDb));
 
     // ★製品で並べる（司さん 11-20）★：Rakunally に本体と給与がまとまる・Exally とダイコメは行0でも出る・給料明細/請求書は出さない
     const names = (await page.locator('#apps button').allTextContents()).map(x => x.trim());
@@ -178,7 +212,8 @@ try {
     await page.click('#out2'); await page.waitForSelector('#login:not(.hide)');
     check('出る＝ログインに戻る', true);
     check('画面の誤り0', errs.length === 0, JSON.stringify(errs.slice(0, 3)));
-    const want = [`400 ${URL_}/auth/v1/token?pw`];
+    // 違うパスワードの1本＋準備の無い麻雀の招待作り（not_ready）の1本
+    const want = [`400 ${URL_}/auth/v1/token?pw`].concat(mjReady.n === 0 ? [`400 ${URL_}/rest/v1/rpc/app_invite_create`] : []);
     check('400以上は違うパスワードの1本だけ', JSON.stringify(bads) === JSON.stringify(want), JSON.stringify(bads));
     await b.close();
   }

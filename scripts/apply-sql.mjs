@@ -10,7 +10,9 @@ if (process.argv[2] === '--q') {
   if (!/^\s*begin\b[\s\S]*\brollback\s*;?\s*$/i.test(q)) { console.error('試しは begin … rollback だけ'); process.exit(2); }
 } else {
   q = fs.readFileSync(process.argv[2], 'utf8');
-  if (/\b(drop\s+table|truncate|delete\s+from)\b/i.test(q)) { console.error('消す系が入っている＝当てない'); process.exit(2); }
+  // 関数の中身（$ … $）は外して見る＝関数が1行を消すのは通す・外の消す系は止める
+  const top = q.replace(/--[^\n]*/g, '').replace(/\$\$[\s\S]*?\$\$/g, '');
+  if (/\b(drop\s+table|truncate|delete\s+from)\b/i.test(top)) { console.error('消す系が入っている＝当てない'); process.exit(2); }
 }
 const r = await fetch(`https://api.supabase.com/v1/projects/${ref}/database/query`, {
   method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json', 'User-Agent': 'kanri-apply' },
