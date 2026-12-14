@@ -170,9 +170,16 @@ try {
       const o = await page.evaluate(() => { const box = document.getElementById('inviteBox').getBoundingClientRect(); return Array.from(document.querySelectorAll('#inviteBox *')).filter(e => e.offsetParent && e.getBoundingClientRect().right > box.right + 0.5).map(e => (e.id || e.tagName) + ':' + e.textContent.trim().slice(0, 10) + '@' + Math.round(e.getBoundingClientRect().right) + '>' + Math.round(box.right) + '/vw' + innerWidth); });
       if (o.length) over.push(w + '=' + o.slice(0, 3).join('|'));
       if (w === 280) await page.screenshot({ path: path.join(OUT, `kanri-${bn}-tries-280.png`), fullPage: true });
+      // 数の箱の名（無料・有料・お試し・停止）が割れない・箱をはみ出さない（12-14 280 で「お試／し」に割れた）
+      const cw = await page.evaluate(() => { const bs = Array.from(document.querySelectorAll('#counts b')); const keep = bs.map(e => e.textContent); const out = [];
+        for (const n of [keep, bs.map(() => '12345')]) { bs.forEach((e, k) => { e.textContent = n[k]; });
+          Array.from(document.querySelectorAll('#counts div')).forEach(d => { const t = d.firstChild; const r = document.createRange(); r.selectNodeContents(t);
+            if (r.getClientRects().length > 1 || r.getBoundingClientRect().right > d.getBoundingClientRect().right + 0.5 || d.scrollWidth > d.clientWidth + 0.5 || d.getBoundingClientRect().right > document.documentElement.clientWidth - 16 + 0.5) out.push(d.textContent.trim()); }); }
+        bs.forEach((e, k) => { e.textContent = keep[k]; }); return out; });
+      if (cw.length) over.push(w + '=数の箱:' + cw.join('|'));
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    check('招待の箱＝280〜440 で右にはみ出さない', over.length === 0, JSON.stringify(over));
+    check('招待の箱と数の箱＝280〜440 で右にはみ出さない・数の名が割れない', over.length === 0, JSON.stringify(over));
     check('確かめ待ち＝人と訳を出す', trTxt.includes('招待の確かめ待ち') && trTxt.includes(adm.email) && trTxt.includes('招待より前の物が在る'), trTxt.slice(0, 80));
     const myRow = page.locator('#list .row', { hasText: adm.email }).first();
     check('確かめ待ちの人の行＝印と「招待の確かめが済むまで無料になりません」', (await myRow.locator('.tag').allTextContents()).includes('招待の確かめ待ち') && (await myRow.textContent()).includes('招待の確かめが済むまで無料になりません'));

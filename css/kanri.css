@@ -37,9 +37,9 @@ input[type=email], input[type=password] { width: 100%; height: 44px; padding: 0 
 #apps button[aria-pressed=true] { background: var(--sel-bg); border-color: var(--accent); color: var(--accent); font-weight: 700; }
 
 /* 数 */
-#counts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 12px 0; }
-#counts div { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px; text-align: center; font-size: 14px; color: var(--ink-sub); }
-#counts b { display: block; font-size: 20px; color: var(--ink); }
+#counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+#counts div { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 4px; text-align: center; font-size: 14px; color: var(--ink-sub); white-space: nowrap; }
+#counts b { display: block; font-size: min(20px, 5.4vw); color: var(--ink); font-variant-numeric: tabular-nums; }
 
 /* 一覧 */
 #q { width: 100%; height: 44px; padding: 0 12px; font: inherit; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; }
