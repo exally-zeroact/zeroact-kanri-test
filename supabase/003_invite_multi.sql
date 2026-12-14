@@ -131,7 +131,7 @@ begin
 
   -- 8 足場をいつも数える（ashiba_ok の付いたこの (app, uid) だけ飛ばす）
   if v_reason is null and v_try.ashiba_ok_at is null then
-    select a.ashiba_fn into v_fn from exally.app_invite_apps a where a.app = v_inv.app;
+    select to_regprocedure(a.ashiba_fn) into v_fn from exally.app_invite_apps a where a.app = v_inv.app;
     select format('select %I.%I($1)', n.nspname, p.proname) into v_call
       from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.oid = v_fn::oid;
     begin

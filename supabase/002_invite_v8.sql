@@ -11,11 +11,20 @@ alter table exally.app_invites add column if not exists claim_session uuid;
 -- 招待を使う app の登録（管理者だけが書く・読む）
 create table if not exists exally.app_invite_apps (
   app        text primary key check (app ~ '^[a-z][a-z0-9_]{1,30}$'),
-  ashiba_fn  regprocedure not null,
+  ashiba_fn  text not null,  -- 「スキーマ.名前(引数の型)」の字（reg 系の型を表に置くと pg_upgrade が止まる＝本番前 taiketsu 止め1）
   ready_at   timestamptz not null default now(),
   checked    text not null,
   set_by     uuid references auth.users(id) on delete set null
 );
+-- 前の 002 で regprocedure の列で作った倉庫（khaw）は字に変える（スキーマ付きの字にするため search_path を pg_catalog だけにして写す）
+do $c$
+begin
+  if exists (select 1 from pg_attribute where attrelid = 'exally.app_invite_apps'::regclass and attname = 'ashiba_fn'
+               and atttypid = 'regprocedure'::regtype) then
+    set local search_path = pg_catalog;
+    alter table exally.app_invite_apps alter column ashiba_fn type text using ashiba_fn::text;
+  end if;
+end $c$;
 alter table exally.app_invite_apps enable row level security;
 drop policy if exists aia_admin_read on exally.app_invite_apps;
 create policy aia_admin_read on exally.app_invite_apps for select using (public.is_exally_admin());
@@ -42,7 +51,7 @@ grant select on exally.app_invite_tries to authenticated;
 create or replace function public.app_invite_app_ok(p_app text)
 returns boolean language sql stable security definer set search_path = pg_catalog, public as $$
   select exists (
-    select 1 from exally.app_invite_apps a join pg_proc p on p.oid = a.ashiba_fn::oid
+    select 1 from exally.app_invite_apps a join pg_proc p on p.oid = to_regprocedure(a.ashiba_fn)::oid
      where a.app = p_app and a.ready_at is not null
        and p.pronargs = 1 and p.proargtypes[0] = 'uuid'::regtype and p.prorettype = 'int4'::regtype
   );
@@ -59,7 +68,9 @@ begin
     raise exception '足場の関数の形が違う（引数 uuid・返し int）' using errcode = '22023';
   end if;
   insert into exally.app_invite_apps (app, ashiba_fn, ready_at, checked, set_by)
-    values (p_app, p_fn, now(), p_checked, auth.uid())
+    values (p_app, (select format('%I.%I(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes))
+                      from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.oid = p_fn::oid),
+            now(), p_checked, auth.uid())
     on conflict (app) do update set ashiba_fn = excluded.ashiba_fn, ready_at = now(), checked = excluded.checked, set_by = excluded.set_by;
   return true;
 end $$;
@@ -157,7 +168,7 @@ begin
 
   -- 8 足場をいつも数える（ashiba_ok の付いたこの (app, uid) だけ飛ばす）
   if v_reason is null and v_try.ashiba_ok_at is null then
-    select a.ashiba_fn into v_fn from exally.app_invite_apps a where a.app = v_inv.app;
+    select to_regprocedure(a.ashiba_fn) into v_fn from exally.app_invite_apps a where a.app = v_inv.app;
     select format('select %I.%I($1)', n.nspname, p.proname) into v_call
       from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.oid = v_fn::oid;
     begin

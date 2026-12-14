@@ -398,5 +398,14 @@ $e$;
   update exally.app_invites set used_at = null where id = v_inv4;
   if b then ok := ok + 1; log := log || ' ✓㊲'; else ng := ng + 1; log := log || ' ✗㊲'; end if;
 
+  -- ㊳ 表の列に pg_upgrade が止まる reg 系の型が無い（本番前 taiketsu 止め1）・足場は「スキーマ.名前(引数)」の字で残り app_invite_app_ok が引ける
+  if not exists (select 1 from pg_attribute at join pg_class c on c.oid = at.attrelid join pg_namespace n on n.oid = c.relnamespace
+                  where n.nspname in ('exally', 'public') and c.relkind in ('r', 'p', 'm') and at.attnum > 0 and not at.attisdropped
+                    and at.atttypid in ('regproc'::regtype, 'regprocedure'::regtype, 'regoper'::regtype, 'regoperator'::regtype,
+                                        'regconfig'::regtype, 'regdictionary'::regtype, 'regnamespace'::regtype, 'regcollation'::regtype))
+     and (select a.ashiba_fn::text from exally.app_invite_apps a where a.app = 'kanri_shiken') = 'public.kanri_shiken_ashiba(uuid)'
+     and public.app_invite_app_ok('kanri_shiken')
+  then ok := ok + 1; log := log || ' ✓㊳'; else ng := ng + 1; log := log || ' ✗㊳'; end if;
+
   raise exception 'KEKKA ok=% ng=% :%', ok, ng, log;
 end $$;
